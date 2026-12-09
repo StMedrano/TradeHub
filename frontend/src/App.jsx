@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Landing from "./Landing";
 import {
   opportunityAgeLabel,
   scannerIsActive,
@@ -117,7 +118,7 @@ function MetricCard({ label, value, detail, connected, tone = "neutral" }) {
           </Heading>
           <Text size="1" color="gray">{detail}</Text>
         </Box>
-        <MiniSparkline active={connected} />
+        <span className="metric-source" aria-label={connected ? "Broker connected" : "Broker not connected"}>{connected ? "SYNC" : "—"}</span>
       </Flex>
     </Card>
   );
@@ -338,10 +339,11 @@ function PositionPanel({ summary }) {
   );
 }
 
-function Sidebar({ section, setSection, approvalCount }) {
+function Sidebar({ section, setSection, approvalCount, onHome }) {
   return (
     <aside className="sidebar">
       <Flex className="brand" align="center" gap="3">
+        <button type="button" className="brand-home" onClick={onHome} aria-label="Return to TradeHub home" title="TradeHub home">
         <Flex className="brand-mark" align="center" justify="center">
           <BarChartIcon width="20" height="20" />
         </Flex>
@@ -349,13 +351,15 @@ function Sidebar({ section, setSection, approvalCount }) {
           <Heading size="4">TradeHub</Heading>
           <Text size="1" color="gray">Robinhood Agentic</Text>
         </Box>
+        </button>
       </Flex>
 
-      <nav className="nav-list">
+      <nav className="nav-list" aria-label="Trading workspace">
         {NAV.slice(0, 8).map(([key, label, Icon]) => (
           <button
             key={key}
             className={"nav-item " + (section === key ? "active" : "")}
+            aria-label={label} title={label} aria-current={section === key ? "page" : undefined}
             onClick={() => setSection(key)}
           >
             <Icon width="18" height="18" />
@@ -431,6 +435,15 @@ function ActionDialog({ state, setState, onSubmit }) {
 
 export default function App() {
   const [section, setSection] = useState("overview");
+  const [showHome, setShowHome] = useState(true);
+  const [syncingBroker, setSyncingBroker] = useState(false);
+  const [brokerNotice, setBrokerNotice] = useState("");
+
+  function enterWorkspace(destination) {
+    setSection(destination);
+    setShowHome(false);
+    window.scrollTo(0, 0);
+  }
   const [summary, setSummary] = useState(null);
   const [approvals, setApprovals] = useState([]);
   const [pauses, setPauses] = useState([]);
@@ -667,6 +680,22 @@ export default function App() {
       setError(err.message || "Whole-market scan could not be queued.");
     } finally {
       setMarketScanStarting(false);
+    }
+  }
+
+  async function syncBroker() {
+    setSyncingBroker(true);
+    setBrokerNotice("");
+    try {
+      const response = await fetch("/api/robinhood/sync", { method: "POST" });
+      if (!response.ok) throw new Error("Sync unavailable");
+      const result = await response.json();
+      setBrokerNotice(result.connection_state === "connected" ? "Robinhood read sync completed." : "Robinhood connection is not verified. Check the host authorization and readiness.");
+      await refresh(true);
+    } catch {
+      setBrokerNotice("Read sync unavailable. Check host authorization and whether MCP is enabled.");
+    } finally {
+      setSyncingBroker(false);
     }
   }
 
@@ -1320,6 +1349,7 @@ export default function App() {
         <Grid columns={{ initial: "1", lg: "2" }} gap="4">
           <Card className="large-card">
             <Heading size="4">Robinhood Agentic</Heading>
+            <Text as="p" size="2" color="gray" mt="2">Authorize the dedicated Agentic account on the server using the official OAuth bootstrap. This browser never receives OAuth credentials.</Text>
             <Flex direction="column" gap="3" mt="4">
               <Flex justify="between"><Text color="gray">MCP endpoint</Text><Text>agent.robinhood.com</Text></Flex>
               <Separator size="4" />
@@ -1329,7 +1359,10 @@ export default function App() {
               <Flex justify="between"><Text color="gray">Trading mode</Text><Badge color={summary?.trading_mode === "live" ? "red" : "amber"}>{summary?.trading_mode === "live" ? "LIVE" : "DRY RUN"}</Badge></Flex>
               <Flex justify="between"><Text color="gray">Rollout phase</Text><Text>{summary?.phase ?? 0}</Text></Flex>
               <Flex justify="between"><Text color="gray">Approval required</Text><Text>{summary?.require_approval ? "Yes" : "No"}</Text></Flex>
-              {summary?.robinhood_last_error ? <Callout.Root color="amber"><Callout.Text>{summary.robinhood_last_error}</Callout.Text></Callout.Root> : null}
+              {summary?.robinhood_last_error ? <Callout.Root color="amber"><Callout.Text>Broker read sync reported an error. Check server diagnostics for details.</Callout.Text></Callout.Root> : null}
+              <Button variant="soft" disabled={syncingBroker || !summary?.robinhood_mcp_enabled} onClick={syncBroker}><ReloadIcon /> {syncingBroker ? "Syncing…" : "Verify read connection"}</Button>
+              {brokerNotice ? <Text as="p" role="status" size="2">{brokerNotice}</Text> : null}
+              <Text as="p" size="2" color="gray">Host setup: <code>docker compose run --rm -it app python -m app.robinhood.auth_cli</code>. See the repository operations guide before enabling MCP.</Text>
             </Flex>
           </Card>
           <Card className="large-card">
@@ -1477,10 +1510,12 @@ export default function App() {
     );
   }
 
+  if (showHome) return <Landing summary={summary} scannerStatus={marketScannerStatus} opportunityCount={marketOpportunities.length} onNavigate={enterWorkspace} />;
+
   return (
-    <Theme appearance="dark" accentColor="green" grayColor="slate" panelBackground="solid" radius="large" scaling="100%">
+    <Theme appearance="dark" accentColor="lime" grayColor="slate" panelBackground="solid" radius="large" scaling="100%">
       <div className="app-shell">
-        <Sidebar section={section} setSection={setSection} approvalCount={approvals.length} />
+        <Sidebar section={section} setSection={setSection} approvalCount={approvals.length} onHome={() => { setShowHome(true); window.scrollTo(0, 0); }} />
 
         <div className="workspace">
           <header className="topbar">
