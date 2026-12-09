@@ -71,7 +71,7 @@ Implemented:
 - Docker/Compose deployment with persistent Postgres and Robinhood auth-state volumes
 - GitHub Actions frontend tests/build and backend tests
 
-Production-completion work is tracked in GitHub issue #4. Remaining verification includes full-scan/deep-scan failure isolation, scanner UI state coverage and browser secret checks, clean-clone deployment validation, restore rehearsal, and final smoke/CI verification.
+Production-completion work is tracked in GitHub issue #4. The remaining original acceptance gate is a complete authenticated Robinhood-backed market scan beyond discovery/prefilter without systemic tool errors. A frontend redesign requires its own green CI and browser smoke test before deployment.
 
 Live order placement remains disabled by default.
 
@@ -79,7 +79,8 @@ Live order placement remains disabled by default.
 
 The dashboard includes:
 
-- Preview-matched dark Robinhood-style layout
+- ClearView-inspired charcoal, ivory and lime landing page with functional workspace navigation
+- Responsive trading workspace using the same design palette
 - Sidebar navigation
 - Account metric cards
 - Risk utilization and hard-limit cards
@@ -89,7 +90,7 @@ The dashboard includes:
 - Browser approval notifications
 - Assignment/expiration hold acknowledgement
 - Activity/audit table
-- Robinhood MCP / rollout mode status
+- Robinhood MCP / rollout mode status and read-only connection verification in Settings
 - Responsive tablet/mobile layout
 
 When Robinhood MCP read access is disabled, brokerage account-value fields display as unavailable instead of using fake production data.
@@ -149,7 +150,7 @@ curl http://localhost:8787/ready
 curl -X POST http://localhost:8787/api/robinhood/sync
 ```
 
-The background synchronizer only invokes Robinhood read tools. It does not call `review_option_order`, `place_option_order`, or `cancel_option_order`.
+After opening the redesigned site, select Connection (or Settings from the workspace) and use Verify read connection. The control invokes the existing read-only sync endpoint and reports a sanitized connection result. It does not authorize or place orders. The background synchronizer only invokes Robinhood read tools. It does not call `review_option_order`, `place_option_order`, or `cancel_option_order`.
 
 ### Read-sync data used by the dashboard
 
