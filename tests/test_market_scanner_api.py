@@ -154,7 +154,7 @@ async def test_market_snapshot_cannot_be_promoted_without_fresh_symbol_rescan(
     monkeypatch.setattr(settings, "simulation_capital", 750000.0)
 
     async def no_op_sync():
-        return routes.robinhood_read_service.snapshot
+        return routes.account_read_service().snapshot
 
     async def fresh_scan_without_old_option(symbol: str):
         return OptionScanResult(
@@ -163,7 +163,7 @@ async def test_market_snapshot_cannot_be_promoted_without_fresh_symbol_rescan(
             contracts=[],
         )
 
-    monkeypatch.setattr(routes.robinhood_read_service, "sync_once", no_op_sync)
+    monkeypatch.setattr(routes.account_read_service(), "sync_once", no_op_sync)
     monkeypatch.setattr(routes.robinhood_market_data, "scan_symbol", fresh_scan_without_old_option)
 
     with pytest.raises(HTTPException) as exc:

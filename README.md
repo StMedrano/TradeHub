@@ -25,6 +25,20 @@ Strategy/scoring engine → immutable TradeIntent → Risk Manager → Approval 
 
 No strategy module receives direct write access to Robinhood.
 
+## Account setup
+
+TradeHub opens at a sign-in screen. Configure Supabase Auth for email/password
+sign-in and provide the project's URL and publishable key in the server
+environment. After signing in, select **Connect Robinhood**, authorize
+TradeHub on Robinhood's site, and choose an eligible Agentic account if
+prompted. Each TradeHub user has their own brokerage connection, scanner runs,
+approvals, risk pauses, simulated positions, and audit history.
+
+The workspace supports connected brokerage reads, scans, approvals, and
+simulation. Brokerage order submission stays disabled in the multi-user
+workspace. See the [multi-user operations guide](docs/OPERATIONS.md#multi-user-authentication)
+for local setup and the eventual Coolify/Supabase deployment.
+
 ## Production deployment
 
 ```bash
@@ -32,7 +46,7 @@ git clone https://github.com/StMedrano/TradeHub.git
 cd TradeHub
 cp .env.example .env
 
-# Generate a strong database password, then paste it into POSTGRES_PASSWORD= in .env.
+# Generate a strong database password, then configure Supabase Auth and broker settings in .env.
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 nano .env
 
@@ -41,10 +55,10 @@ docker compose up -d --build
 docker compose run --rm app pytest -q
 ```
 
-Dashboard default:
+Local dashboard:
 
 ```text
-http://SERVER_IP:8787
+http://localhost:8787
 ```
 
 Keep the dashboard on a trusted management path or authenticated reverse proxy. Do not expose it directly to the public Internet.

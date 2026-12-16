@@ -2,22 +2,34 @@ import re
 import json
 import os
 import asyncio
+from collections import OrderedDict
+from threading import RLock
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from typing import Any
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from app.config import settings
+from app.identity import current_user, owner_id
 from app.robinhood.client import RobinhoodAuthRequired, RobinhoodTradingMCP
 from app.robinhood.normalize import count_records, extract_records, find_first_list, find_first_number, is_effectively_empty, payload_shape
 from app.robinhood.schema_args import build_arguments
+from app.robinhood.web_storage import DatabaseOAuthStorage
 
 
 OPEN_ORDER_STATES = {"queued", "confirmed", "partially_filled", "pending", "open"}
 
 
+def _prefer_number(payload: Any, primary: str, alternatives: tuple[str, ...]) -> float | None:
+    value = find_first_number(payload, (primary,))
+    return value if value is not None else find_first_number(payload, alternatives)
+
+
 def _load_persisted_account_number() -> str | None:
+    if current_user.get():
+        return DatabaseOAuthStorage().account_number()
     path = Path(settings.robinhood_account_store)
     if not path.exists():
         return None
@@ -35,6 +47,8 @@ def get_persisted_account_number() -> str | None:
 
 
 def _persist_account_number(account_number: str) -> None:
+    if current_user.get():
+        return
     path = Path(settings.robinhood_account_store)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
@@ -280,6 +294,7 @@ class RobinhoodReadService:
         )
         self._task: asyncio.Task | None = None
         self._stopping = asyncio.Event()
+        self._sync_lock = asyncio.Lock()
 
     async def _call_read_with_retry(
         self,
@@ -290,7 +305,7 @@ class RobinhoodReadService:
         for attempt in range(2):
             try:
                 return await self.client.call(tool_name, arguments)
-            except BaseException as exc:
+            except Exception as exc:
                 last_error = exc
                 if attempt == 0 and _is_transient_mcp_error(exc):
                     await asyncio.sleep(0.35)
@@ -300,6 +315,23 @@ class RobinhoodReadService:
             raise last_error
         raise RuntimeError(f"{tool_name} failed without an exception.")
 
+    async def _read_pages(self, tool_name: str, args: dict[str, Any], key: str) -> dict:
+        rows = []
+        seen: set[str] = set()
+        for _ in range(10):
+            payload = await self._call_read_with_retry(tool_name, args)
+            rows.extend(find_first_list(payload, (key, "results")) or [])
+            page = payload.get("data", payload) if isinstance(payload, dict) else {}
+            next_page = page.get("next") if isinstance(page, dict) else None
+            if not next_page:
+                return {key: rows}
+            cursor = parse_qs(urlsplit(str(next_page)).query).get("cursor", [""])[0]
+            if not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+            args = {**args, "cursor": cursor}
+        raise RuntimeError("Robinhood returned incomplete pagination.")
+
     async def _read(
         self,
         tool_name: str,
@@ -307,6 +339,15 @@ class RobinhoodReadService:
         account_number: str | None = None,
     ) -> Any:
         errors: list[BaseException] = []
+        if current_user.get() and account_number:
+            args: dict[str, Any] = {"account_number": account_number}
+            if tool_name == "get_option_positions":
+                args["nonzero"] = True
+            if tool_name in {"get_equity_positions", "get_option_positions"}:
+                return await self._read_pages(tool_name, args, "positions")
+            if tool_name in {"get_equity_orders", "get_option_orders"}:
+                return await self._read_pages(tool_name, args, "orders")
+            return await self._call_read_with_retry(tool_name, args)
         argument_options: list[dict[str, Any]] = [{}]
         if account_number:
             argument_options.append({"account_number": account_number})
@@ -314,26 +355,29 @@ class RobinhoodReadService:
         for arguments in argument_options:
             try:
                 return await self._call_read_with_retry(tool_name, arguments)
-            except BaseException as exc:
+            except Exception as exc:
                 errors.append(exc)
 
         message = " | ".join(_exception_message(exc) for exc in errors)
         raise RuntimeError(message)
 
     @staticmethod
-    def _agentic_account_number(accounts: Any) -> str | None:
-        rows = find_first_list(accounts, ("accounts", "results"))
-        if not rows:
-            return None
-
+    def agentic_account_numbers(accounts: Any) -> list[str]:
+        rows = find_first_list(accounts, ("accounts", "results")) or []
+        numbers = []
         for row in rows:
-            if not isinstance(row, dict):
-                continue
-            if row.get("agentic_allowed") is True:
-                value = row.get("account_number") or row.get("rhs_account_number")
-                if value:
-                    return str(value)
+            if isinstance(row, dict) and row.get("agentic_allowed") is True and not row.get("deactivated"):
+                number = row.get("account_number") or row.get("rhs_account_number")
+                if number:
+                    numbers.append(str(number))
+        return list(dict.fromkeys(numbers))
 
+    @staticmethod
+    def _agentic_account_number(accounts: Any) -> str | None:
+        numbers = RobinhoodReadService.agentic_account_numbers(accounts)
+        if numbers:
+            return numbers[0]
+        rows = find_first_list(accounts, ("accounts", "results")) or []
         for row in rows:
             if isinstance(row, dict):
                 value = row.get("account_number") or row.get("rhs_account_number")
@@ -357,16 +401,17 @@ class RobinhoodReadService:
         return count
 
     async def sync_once(self) -> RobinhoodSnapshot:
+        async with self._sync_lock:
+            return await self._sync_once()
+
+    async def _sync_once(self) -> RobinhoodSnapshot:
         if not settings.robinhood_mcp_enabled:
             self.snapshot.connection_state = "disabled"
             self.snapshot.last_error = None
             return self.snapshot
 
         if not self.client.auth_state_exists():
-            self.snapshot.connection_state = "authentication_required"
-            self.snapshot.last_error = (
-                "Robinhood OAuth state is missing. Run the auth bootstrap command."
-            )
+            self.snapshot = RobinhoodSnapshot(connection_state="authentication_required")
             return self.snapshot
 
         tool_errors: dict[str, str] = {}
@@ -374,15 +419,23 @@ class RobinhoodReadService:
         account_number = self.snapshot.agentic_account_number
         try:
             accounts = await self._call_read_with_retry("get_accounts", {})
-            discovered_account = self._agentic_account_number(accounts)
-            if discovered_account:
-                account_number = discovered_account
-                _persist_account_number(discovered_account)
+            if current_user.get():
+                if account_number not in self.agentic_account_numbers(accounts):
+                    self.snapshot = RobinhoodSnapshot(
+                        connection_state="authentication_required",
+                        last_error="Reconnect the authorized Robinhood Agentic account.",
+                    )
+                    return self.snapshot
+            else:
+                discovered_account = self._agentic_account_number(accounts)
+                if discovered_account:
+                    account_number = discovered_account
+                    _persist_account_number(discovered_account)
         except RobinhoodAuthRequired as exc:
             self.snapshot.connection_state = "authentication_required"
             self.snapshot.last_error = str(exc)
             return self.snapshot
-        except BaseException as exc:
+        except Exception as exc:
             # Preserve a previously verified Agentic account number across
             # transient Robinhood transport failures.
             tool_errors["get_accounts"] = _exception_message(exc)
@@ -398,6 +451,7 @@ class RobinhoodReadService:
         equities = await read_tool("get_equity_positions")
         options = await read_tool("get_option_positions")
         option_orders = await read_tool("get_option_orders")
+        equity_orders = await read_tool("get_equity_orders") if current_user.get() else None
 
         realized_pnl = None
         realized_pnl_authoritative = False
@@ -482,18 +536,12 @@ class RobinhoodReadService:
             tool_errors["get_realized_pnl"] = _exception_message(exc)
 
         equity = (
-            find_first_number(
-                portfolio,
-                ("total_value", "equity_value", "portfolio_value", "equity"),
-            )
+            _prefer_number(portfolio, "total_value", ("equity_value", "portfolio_value", "equity"))
             if portfolio is not None
             else self.snapshot.equity
         )
         buying_power = (
-            find_first_number(
-                portfolio,
-                ("buying_power", "unleveraged_buying_power", "real_time_buying_power"),
-            )
+            _prefer_number(portfolio, "buying_power", ("unleveraged_buying_power", "real_time_buying_power"))
             if portfolio is not None
             else self.snapshot.buying_power
         )
@@ -551,7 +599,7 @@ class RobinhoodReadService:
             pnl_trade_history_shape=pnl_trade_history_shape,
             open_equity_positions=open_equity_positions,
             open_option_positions=open_option_positions,
-            open_orders=open_orders,
+            open_orders=open_orders + (self._open_order_count(equity_orders) if equity_orders is not None else 0),
             raw_portfolio=portfolio if portfolio is not None else self.snapshot.raw_portfolio,
             equity_positions=equity_position_rows,
             option_positions=option_position_rows,
@@ -587,3 +635,25 @@ class RobinhoodReadService:
 
 
 robinhood_read_service = RobinhoodReadService()
+_workspace_reads: OrderedDict[str, RobinhoodReadService] = OrderedDict()
+_workspace_reads_lock = RLock()
+
+
+def account_read_service() -> RobinhoodReadService:
+    if not current_user.get():
+        return robinhood_read_service
+    owner = owner_id()
+    with _workspace_reads_lock:
+        service = _workspace_reads.get(owner)
+        if service is None:
+            service = RobinhoodReadService()
+            _workspace_reads[owner] = service
+        _workspace_reads.move_to_end(owner)
+        if len(_workspace_reads) > 128:
+            _workspace_reads.popitem(last=False)
+        return service
+
+
+def reset_robinhood_snapshot() -> None:
+    with _workspace_reads_lock:
+        _workspace_reads.pop(owner_id(), None)

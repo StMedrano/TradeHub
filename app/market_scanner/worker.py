@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import SessionLocal
+from app.identity import owner_id
 from app.market_scanner.coordinator import (
     MarketUniverseCoordinator,
     coordinator_for_store,
@@ -207,3 +208,43 @@ class MarketScanWorker:
 
 
 market_scan_worker = MarketScanWorker()
+
+
+_workspace_tasks: dict[str, asyncio.Task] = {}
+
+
+async def recover_workspace_scan() -> str | None:
+    owner = owner_id()
+    active_task = _workspace_tasks.get(owner)
+    if active_task is not None and not active_task.done():
+        return None
+    with SessionLocal() as db:
+        MarketScannerStore(db).recover_interrupted_runs()
+        active = MarketScannerStore(db).get_active_run()
+        if active is not None and active.status == "queued":
+            return active.id
+    return None
+
+
+def launch_workspace_scan(run_id: str) -> None:
+    owner = owner_id()
+    if owner in _workspace_tasks and not _workspace_tasks[owner].done():
+        return
+
+    async def run():
+        try:
+            await MarketScanWorker().run_once(run_id)
+        except Exception:
+            # The worker persists failure for the requesting workspace.
+            pass
+        finally:
+            _workspace_tasks.pop(owner, None)
+
+    _workspace_tasks[owner] = asyncio.create_task(run())
+
+
+async def stop_workspace_scans():
+    tasks = list(_workspace_tasks.values())
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

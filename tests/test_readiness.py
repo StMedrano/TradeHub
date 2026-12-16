@@ -18,6 +18,7 @@ def test_ready_when_robinhood_disabled(monkeypatch):
 
 
 def test_ready_when_robinhood_connected(monkeypatch):
+    monkeypatch.setattr(settings, "legacy_single_user", True)
     monkeypatch.setattr(settings, "robinhood_mcp_enabled", True)
     monkeypatch.setattr(
         robinhood_read_service.snapshot,
@@ -32,6 +33,7 @@ def test_ready_when_robinhood_connected(monkeypatch):
 
 
 def test_not_ready_when_robinhood_degraded(monkeypatch):
+    monkeypatch.setattr(settings, "legacy_single_user", True)
     monkeypatch.setattr(settings, "robinhood_mcp_enabled", True)
     monkeypatch.setattr(
         robinhood_read_service.snapshot,
@@ -48,6 +50,7 @@ def test_not_ready_when_robinhood_degraded(monkeypatch):
 
 
 def test_not_ready_when_robinhood_authentication_required(monkeypatch):
+    monkeypatch.setattr(settings, "legacy_single_user", True)
     monkeypatch.setattr(settings, "robinhood_mcp_enabled", True)
     monkeypatch.setattr(
         robinhood_read_service.snapshot,

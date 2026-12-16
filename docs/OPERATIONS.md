@@ -167,3 +167,63 @@ Supply the PostgreSQL URL and schema setting to that one-shot process.
    pass. Preserve the old database and app state for rollback. If the target
    has accepted writes, freeze it and reconcile those writes before routing
    back to the source.
+
+
+## Multi-user authentication
+
+1. Enable email/password sign-in in your Supabase Auth project. Set its
+   site URL to the TradeHub origin. Configure SMTP and email confirmation
+   for self-service registration. Set `ALLOW_SIGNUP=false` in TradeHub if
+   accounts will be provisioned through Supabase.
+2. Set `TRADEHUB_ORIGIN` to the exact browser origin and set `SUPABASE_URL`
+   and `SUPABASE_PUBLISHABLE_KEY` as server environment variables. A legacy
+   Supabase anon key can be used in place of the publishable key on older
+   installations. Use HTTPS for the browser and the production Supabase Auth
+   endpoint. Leave
+   `LEGACY_SINGLE_USER=false`.
+3. Set `ROBINHOOD_MCP_ENABLED=true` and generate a Fernet key with
+   `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`.
+   Store it in `BROKER_ENCRYPTION_KEY` and keep its protected backup with the
+   database recovery material. Losing it requires users to reconnect.
+4. The default Robinhood callback is `<TRADEHUB_ORIGIN>/robinhood/callback`.
+   Configure `ROBINHOOD_WEB_REDIRECT_URI=http://localhost:33418/callback`
+   if Robinhood registration requires loopback. The app then opens Robinhood
+   in a new tab and lets the user paste the returned localhost URL. Client,
+   state, issuer and PKCE checks are enforced by the server. Keep proxy and
+   app request logs free of callback query strings. The Docker image starts
+   Uvicorn with its access log disabled.
+5. Sign in from a browser and authorize a dedicated Robinhood Agentic account.
+   **Sync** updates portfolio and positions. Enable `MARKET_SCANNER_ENABLED`
+   to allow whole-market scans in an environment with the required Robinhood
+   scanner tools. The **Positions** section contains the simulation ledger.
+   Disconnect removes the TradeHub copy of the credentials. Manage or revoke
+   the Robinhood-side grant in Robinhood.
+
+TradeHub issues an HTTP-only, same-origin session cookie with an eight-hour
+maximum lifetime. Logout invalidates that TradeHub session immediately.
+Supabase validates the email/password at login. Changing a password in
+Supabase does not automatically delete an existing local TradeHub session.
+
+### Private PostgreSQL migration
+
+Apply the versioned SQL in `supabase/migrations` to the private `tradehub`
+schema using a maintenance account. Use a separate PostgreSQL runtime login
+with schema USAGE, table SELECT/INSERT/UPDATE/DELETE, sequence USAGE,
+and NOBYPASSRLS. Leave `tradehub` out of the exposed Data API schemas. Run
+with `DATABASE_SCHEMA=tradehub` and `DATABASE_AUTO_CREATE=false`. Use one
+application replica for the in-process brokerage synchronization and market
+scan workers.
+
+The migration provisions a fresh schema and can upgrade the prior TradeHub
+schema. Existing single-user rows are preserved under a reserved owner
+unavailable through web login. Explicitly map historical rows to a verified
+user during a planned migration if that person should inherit them. Each
+user authorizes their own Robinhood account in the new app. The legacy
+single-user OAuth file is separate from the encrypted connection store.
+
+For local development with Vite, set `TRADEHUB_ORIGIN=http://localhost:5173`
+and run Vite alongside FastAPI. For a self-contained local build, run
+`docker compose up --build` and use `http://localhost:8787`. On existing local
+databases, apply the migration to a restored copy under `tradehub` before
+running the new app against existing data. For a clean local rehearsal,
+use a fresh database.

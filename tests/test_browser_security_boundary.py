@@ -1,11 +1,13 @@
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.config import settings
 from app.robinhood.read_service import RobinhoodSnapshot, robinhood_read_service
 
 
 def test_dashboard_does_not_render_robinhood_account_number(monkeypatch):
     """Brokerage identifiers may be persisted server-side but never sent to the browser."""
+    monkeypatch.setattr(settings, "legacy_single_user", True)
     secret_account = "SECRET-ACCOUNT-123456"
     snapshot = RobinhoodSnapshot(
         connection_state="connected",
