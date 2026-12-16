@@ -4,17 +4,20 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
+from app.config import settings
 from app.db import Base
 from app.domain.models import AccountRiskSnapshot, RiskPolicy
+from app.market_scanner.coordinator import MarketUniverseCoordinator
 from app.market_scanner.deep_scan import (
     MarketDeepScanService,
     RiskContext,
 )
-from app.market_scanner.prefilter import EquityReadSnapshot
+from app.market_scanner.prefilter import EquityPrefilter, EquityReadSnapshot
 from app.market_scanner.store import MarketScannerStore
-from app.market_scanner.types import EquityScreenResult
+from app.market_scanner.types import DiscoveredSymbol, EquityScreenResult
+from app.market_scanner.worker import MarketScanWorker
 from app.robinhood.client import RobinhoodAuthRequired
 from app.robinhood.market_data import (
     OptionScanResult,
@@ -453,3 +456,69 @@ async def test_auth_failure_is_not_downgraded_to_symbol_failure():
 
     with pytest.raises(RobinhoodAuthRequired):
         await service.scan_symbol(run.id, "AUTH")
+
+
+@pytest.mark.asyncio
+async def test_simulated_scan_from_discovery_through_persisted_results(monkeypatch):
+    """Exercise the real orchestration without any broker client or order path."""
+    monkeypatch.setattr(settings, "strategy_watchlist", "")
+    monkeypatch.setattr(settings, "market_scanner_max_deep_symbols", 3)
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+
+    class FixtureDiscovery:
+        async def discover_slices(self):
+            return [
+                DiscoveredSymbol("GOOD", "fixture-a"),
+                DiscoveredSymbol("GOOD", "fixture-b"),
+                DiscoveredSymbol("BAD", "fixture-a"),
+                DiscoveredSymbol("LOW", "fixture-b"),
+            ]
+
+    class FixtureEquity:
+        async def snapshot(self, symbol):
+            return EquityReadSnapshot(
+                symbol=symbol,
+                price=Decimal("100"),
+                average_volume=10 if symbol == "LOW" else 2_000_000,
+                market_cap=Decimal("5000000000"),
+                is_etf=True,
+                tradable=True,
+                next_earnings_date=None,
+            )
+
+    market_data = FakeMarketData(
+        {"GOOD": scan("GOOD", [contract("GOOD", option_id="good-put", strike=50, bid=2)])},
+        fail_symbols={"BAD"},
+    )
+    worker = MarketScanWorker(
+        session_factory=sessions,
+        coordinator_factory=lambda store: MarketUniverseCoordinator(
+            FixtureDiscovery(), store, EquityPrefilter(FixtureEquity())
+        ),
+        deep_scan_factory=lambda store, _db: MarketDeepScanService(
+            market_data=market_data,
+            store=store,
+            risk_context_provider=FakeRiskContextProvider(),
+        ),
+    )
+    run = worker.create_or_queue_run(
+        risk_capital_mode="simulation",
+        risk_equity=Decimal("750000"),
+        config_snapshot={},
+    )
+    await worker.run_once(run.id)
+
+    with sessions() as db:
+        store = MarketScannerStore(db)
+        finished = store.get_run(run.id)
+        assert finished.status == "partial"
+        assert finished.symbols_discovered == 3
+        assert finished.symbols_prefiltered == 2
+        assert store.get_symbol(run.id, "GOOD").option_scan_status == "complete"
+        assert store.get_symbol(run.id, "BAD").option_scan_status == "failed"
+        assert store.get_symbol(run.id, "LOW").equity_screen_status == "rejected"
+        assert store.get_symbol(run.id, "LOW").option_scan_status == "pending"
+        assert [row.option_id for row in store.latest_opportunities("GOOD")] == ["good-put"]
+        assert not store.latest_opportunities("BAD")
