@@ -1,3 +1,6 @@
+import SimulationLedger from "./SimulationLedger.jsx";
+import BrokerConnection from "./BrokerConnection.jsx";
+import { apiFetch } from "./session.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   opportunityAgeLabel,
@@ -380,7 +383,7 @@ function Sidebar({ section, setSection, approvalCount }) {
   );
 }
 
-function ActionDialog({ state, setState, onSubmit }) {
+function ActionDialog({ state, setState, onSubmit, user }) {
   return (
     <Dialog.Root open={state.open} onOpenChange={(open) => setState((s) => ({ ...s, open }))}>
       <Dialog.Content maxWidth="460px">
@@ -390,16 +393,16 @@ function ActionDialog({ state, setState, onSubmit }) {
         </Dialog.Description>
 
         <Flex direction="column" gap="3">
-          <label>
+          {!user && <label>
             <Text as="div" size="2" weight="bold" mb="1">Operator ID</Text>
             <TextField.Root
               value={state.actor}
-              placeholder="stalin"
+              placeholder="Operator name"
               onChange={(e) => setState((s) => ({ ...s, actor: e.target.value }))}
             >
               <TextField.Slot><PersonIcon /></TextField.Slot>
             </TextField.Root>
-          </label>
+          </label>}
 
           <label>
             <Text as="div" size="2" weight="bold" mb="1">Note</Text>
@@ -429,7 +432,7 @@ function ActionDialog({ state, setState, onSubmit }) {
   );
 }
 
-export default function App() {
+export default function App({ user, callback, logout, signingOut }) {
   const [section, setSection] = useState("overview");
   const [summary, setSummary] = useState(null);
   const [approvals, setApprovals] = useState([]);
@@ -452,7 +455,7 @@ export default function App() {
     open: false,
     item: null,
     verb: "approve",
-    actor: localStorage.getItem("tradehubOperator") || "",
+    actor: user?.id || localStorage.getItem("tradehubOperator") || "",
     note: ""
   });
 
@@ -460,14 +463,14 @@ export default function App() {
     if (!quiet) setLoading(true);
     try {
       const responses = await Promise.all([
-        fetch("/api/dashboard/summary"),
-        fetch("/api/approvals"),
-        fetch("/api/pauses"),
-        fetch("/api/activity"),
-        fetch("/api/positions"),
-        fetch("/api/market-scanner/status"),
-        fetch("/api/market-scanner/opportunities"),
-        fetch("/api/market-scanner/near-misses")
+        apiFetch("/api/dashboard/summary"),
+        apiFetch("/api/approvals"),
+        apiFetch("/api/pauses"),
+        apiFetch("/api/activity"),
+        apiFetch("/api/positions"),
+        apiFetch("/api/market-scanner/status"),
+        apiFetch("/api/market-scanner/opportunities"),
+        apiFetch("/api/market-scanner/near-misses")
       ]);
 
       if (responses.some((r) => !r.ok)) {
@@ -541,8 +544,8 @@ export default function App() {
 
   async function submitAction() {
     if (!dialog.item || !dialog.actor.trim()) return;
-    localStorage.setItem("tradehubOperator", dialog.actor.trim());
-    const response = await fetch(
+    if (!user) localStorage.setItem("tradehubOperator", dialog.actor.trim());
+    const response = await apiFetch(
       "/api/approvals/" + dialog.item.id + "/" + dialog.verb,
       {
         method: "POST",
@@ -559,8 +562,8 @@ export default function App() {
   }
 
   async function acknowledgePause(symbol) {
-    const actor = dialog.actor.trim() || localStorage.getItem("tradehubOperator") || "operator";
-    const response = await fetch("/api/pauses/" + symbol + "/acknowledge", {
+    const actor = user?.id || dialog.actor.trim() || localStorage.getItem("tradehubOperator") || "operator";
+    const response = await apiFetch("/api/pauses/" + symbol + "/acknowledge", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ actor })
@@ -583,7 +586,7 @@ export default function App() {
     if (!candidate?.option_id || !symbol) return;
     setPromotingId(candidate.option_id);
     try {
-      const response = await fetch("/api/opportunities/promote", {
+      const response = await apiFetch("/api/opportunities/promote", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -621,8 +624,8 @@ export default function App() {
     setScanning(true);
     try {
       const [scanResponse, candidateResponse] = await Promise.all([
-        fetch("/api/opportunities/scan?symbol=" + encodeURIComponent(symbol)),
-        fetch("/api/opportunities/candidates?symbol=" + encodeURIComponent(symbol))
+        apiFetch("/api/opportunities/scan?symbol=" + encodeURIComponent(symbol)),
+        apiFetch("/api/opportunities/candidates?symbol=" + encodeURIComponent(symbol))
       ]);
 
       const [scanBody, candidateBody] = await Promise.all([
@@ -650,7 +653,7 @@ export default function App() {
   async function runMarketScan() {
     setMarketScanStarting(true);
     try {
-      const response = await fetch("/api/market-scanner/run", { method: "POST" });
+      const response = await apiFetch("/api/market-scanner/run", { method: "POST" });
       const body = await response.json();
       if (!response.ok) {
         const detail = body.detail;
@@ -1333,6 +1336,7 @@ export default function App() {
             </Flex>
           </Card>
           <Card className="large-card">
+            {user && <Text as="p" size="2" color="gray">Signed in as {user.email}</Text>}
             <Heading size="4">Notifications</Heading>
             <Text as="div" size="2" color="gray" mt="2">
               Browser notifications can alert you when a new approval arrives while this dashboard is open.
@@ -1496,7 +1500,11 @@ export default function App() {
                   <BellIcon />
                 </IconButton>
               </Tooltip>
-              <div className="avatar">SM</div>
+              {user ? (
+                <Button variant="ghost" color="gray" disabled={signingOut} onClick={() => logout().catch(() => setError("Could not sign out. Try again."))}>
+                  Sign out
+                </Button>
+              ) : <div className="avatar">SM</div>}
             </Flex>
           </header>
 
@@ -1510,6 +1518,15 @@ export default function App() {
                 <DotFilledIcon /> Robinhood-only
               </Badge>
             </Flex>
+
+            {user && (
+              <div hidden={!["overview", "settings"].includes(section)}>
+                <BrokerConnection callback={callback} refresh={refresh} />
+              </div>
+            )}
+            {user && section === "positions" && summary?.risk_capital_mode === "simulation" && (
+              <SimulationLedger actor={user.id} refresh={refresh} />
+            )}
 
             {error ? (
               <Callout.Root color="red" mb="4">
@@ -1530,7 +1547,7 @@ export default function App() {
         </div>
       </div>
 
-      <ActionDialog state={dialog} setState={setDialog} onSubmit={submitAction} />
+      <ActionDialog state={dialog} setState={setDialog} onSubmit={submitAction} user={user} />
     </Theme>
   );
 }

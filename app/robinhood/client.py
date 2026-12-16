@@ -1,5 +1,6 @@
 import asyncio
 from typing import Any
+from weakref import WeakValueDictionary
 
 import httpx2
 from pydantic import AnyUrl
@@ -10,8 +11,23 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientMetadata
 
 from app.config import settings
+from app.identity import current_user, owner_id
 from app.robinhood.auth import JsonOAuthStorage
 from app.robinhood.normalize import mcp_result_to_data
+from app.robinhood.web_storage import DatabaseOAuthStorage
+
+
+SCANNER_TOOLS = {
+    "get_scans", "get_scanner_filter_specs", "create_scan", "run_scan",
+    "update_scan_filters", "update_scan_config",
+}
+
+
+_connection_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def connection_lock() -> asyncio.Lock:
+    return _connection_locks.setdefault(owner_id(), asyncio.Lock())
 
 
 class RobinhoodAuthRequired(RuntimeError):
@@ -42,10 +58,7 @@ def _is_transient_mcp_error(exc: BaseException) -> bool:
 
 
 async def _reauth_redirect(auth_url: str) -> None:
-    raise RobinhoodAuthRequired(
-        "Robinhood authorization is required. Run: "
-        "docker compose run --rm -it app python -m app.robinhood.auth_cli"
-    )
+    raise RobinhoodAuthRequired("Reconnect your Robinhood Agentic account.")
 
 
 async def _reauth_callback() -> AuthorizationCodeResult:
@@ -61,54 +74,68 @@ class RobinhoodTradingMCP:
         self.url = url or settings.robinhood_mcp_url
         self.storage = JsonOAuthStorage(settings.robinhood_oauth_store)
 
-    def auth_state_exists(self) -> bool:
-        return self.storage.exists()
+    def _storage(self):
+        if current_user.get():
+            return DatabaseOAuthStorage()
+        return self.storage
 
-    def _provider(self) -> OAuthClientProvider:
+    def auth_state_exists(self) -> bool:
+        return self._storage().exists()
+
+    def _provider(self, storage) -> OAuthClientProvider:
+        redirect_uri = settings.robinhood_oauth_redirect_uri
+        if current_user.get():
+            from app.robinhood.web import web_redirect_uri
+            redirect_uri = web_redirect_uri()
         return OAuthClientProvider(
             server_url=self.url,
             client_metadata=OAuthClientMetadata(
                 client_name="TradeHub",
-                redirect_uris=[AnyUrl(settings.robinhood_oauth_redirect_uri)],
+                redirect_uris=[AnyUrl(redirect_uri)],
                 grant_types=["authorization_code", "refresh_token"],
                 response_types=["code"],
             ),
-            storage=self.storage,
+            storage=storage,
             redirect_handler=_reauth_redirect,
             callback_handler=_reauth_callback,
         )
 
     async def call_raw(self, tool_name: str, arguments: dict[str, Any]) -> Any:
-        if not settings.robinhood_mcp_enabled:
-            raise RuntimeError(
-                "Robinhood MCP is disabled. Authenticate first, then enable it."
-            )
-        if not self.auth_state_exists():
-            raise RobinhoodAuthRequired(
-                "No Robinhood OAuth state exists. Run: "
-                "docker compose run --rm -it app python -m app.robinhood.auth_cli"
-            )
-
-        oauth = self._provider()
-        async with httpx2.AsyncClient(auth=oauth) as http_client:
-            transport = streamable_http_client(self.url, http_client=http_client)
-            async with Client(transport) as client:
-                return await client.call_tool(tool_name, arguments)
+        if current_user.get() and (
+            not tool_name.startswith("get_") and tool_name != "search" and tool_name not in SCANNER_TOOLS
+        ):
+            raise RuntimeError("This workspace supports brokerage reads and market scans.")
+        return await self._request(tool_name, arguments)
 
     async def call(self, tool_name: str, arguments: dict[str, Any]) -> Any:
         return mcp_result_to_data(await self.call_raw(tool_name, arguments))
 
     async def list_tools(self) -> Any:
+        return await self._request()
+
+    async def _request(self, tool_name: str | None = None, arguments: dict[str, Any] | None = None):
         if not settings.robinhood_mcp_enabled:
             raise RuntimeError("Robinhood MCP is disabled.")
-        if not self.auth_state_exists():
-            raise RobinhoodAuthRequired("Robinhood OAuth state is missing.")
+        if current_user.get() and self.url != "https://agent.robinhood.com/mcp/trading":
+            raise RuntimeError("Robinhood requires the official Trading MCP endpoint.")
 
-        oauth = self._provider()
-        async with httpx2.AsyncClient(auth=oauth) as http_client:
-            transport = streamable_http_client(self.url, http_client=http_client)
-            async with Client(transport) as client:
-                return await client.list_tools()
+        async with connection_lock(), asyncio.timeout(35):
+            storage = self._storage()
+            if not storage.exists():
+                raise RobinhoodAuthRequired("Connect your Robinhood Agentic account.")
+            if isinstance(storage, DatabaseOAuthStorage) and arguments and "account_number" in arguments:
+                if str(arguments["account_number"]) != storage.account_number():
+                    raise RobinhoodAuthRequired("The selected Robinhood account changed. Retry your request.")
+            oauth = self._provider(storage)
+            async with httpx2.AsyncClient(auth=oauth, timeout=15) as http_client:
+                transport = streamable_http_client(self.url, http_client=http_client)
+                async with Client(transport) as client:
+                    if tool_name:
+                        result = await client.call_tool(tool_name, arguments or {})
+                        if getattr(result, "is_error", False):
+                            raise RuntimeError(f"Robinhood tool {tool_name} returned an error.")
+                        return result
+                    return await client.list_tools()
 
     async def tool_catalog(self) -> dict[str, dict[str, Any]]:
         last_error: BaseException | None = None

@@ -19,7 +19,7 @@ from app.risk.manager import RiskManager
 from app.risk.state import portfolio_risk_state_service, simulation_risk_state_service
 from app.robinhood.client import RobinhoodAuthRequired
 from app.robinhood.market_data import RobinhoodMarketDataService, robinhood_market_data
-from app.robinhood.read_service import RobinhoodSnapshot, robinhood_read_service
+from app.robinhood.read_service import RobinhoodSnapshot, account_read_service
 from app.strategy.candidates import PhaseOneCandidateEngine, phase_one_candidate_engine
 
 
@@ -95,15 +95,15 @@ class DatabaseRiskContextProvider:
                 reasons=state.reasons,
             )
 
-        await robinhood_read_service.sync_once()
+        await account_read_service().sync_once()
         state = portfolio_risk_state_service.build(
             self.db,
-            robinhood_read_service.snapshot,
+            account_read_service().snapshot,
         )
         return RiskContext(
             authoritative=state.authoritative,
             snapshot=state.snapshot,
-            strategy_snapshot=robinhood_read_service.snapshot,
+            strategy_snapshot=account_read_service().snapshot,
             policy=policy,
             mode=RiskCapitalMode.LIVE_ACCOUNT.value,
             reasons=state.reasons,

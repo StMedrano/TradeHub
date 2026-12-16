@@ -8,13 +8,14 @@ from sqlalchemy.orm import Session
 from app.config import RiskCapitalMode, settings
 from app.db import SessionLocal
 from app.market_scanner.store import MarketScannerStore
-from app.market_scanner.worker import market_scan_worker
+from app.identity import current_user
+from app.market_scanner.worker import launch_workspace_scan, market_scan_worker, recover_workspace_scan
 from app.persistence.models import (
     MarketOpportunitySnapshot,
     MarketScanRun,
 )
 from app.risk.state import portfolio_risk_state_service, simulation_risk_state_service
-from app.robinhood.read_service import robinhood_read_service
+from app.robinhood.read_service import account_read_service
 
 
 router = APIRouter(prefix="/api/market-scanner", tags=["market-scanner"])
@@ -72,6 +73,9 @@ def _run_dict(run: MarketScanRun | None) -> dict[str, object]:
         str(config.get("max_portfolio_loss_pct", settings.max_portfolio_loss_pct))
     )
     risk_equity = Decimal(str(run.risk_equity))
+
+    if current_user.get():
+        launch_workspace_scan(run.id)
 
     return {
         "run_id": run.id,
@@ -138,10 +142,10 @@ async def _queue_risk_context(db: Session) -> tuple[str, Decimal]:
             )
         return RiskCapitalMode.SIMULATION.value, state.snapshot.equity
 
-    await robinhood_read_service.sync_once()
+    await account_read_service().sync_once()
     state = portfolio_risk_state_service.build(
         db,
-        robinhood_read_service.snapshot,
+        account_read_service().snapshot,
     )
     if not state.authoritative or state.snapshot is None:
         raise HTTPException(
@@ -161,6 +165,14 @@ async def queue_market_scan(db: Session = Depends(db_session)):
             409,
             "Whole-market scanner is disabled. Set MARKET_SCANNER_ENABLED=true explicitly.",
         )
+
+    if current_user.get():
+        if not account_read_service().client.auth_state_exists():
+            raise HTTPException(409, "Connect Robinhood before starting a market scan.")
+        interrupted = await recover_workspace_scan()
+        if interrupted:
+            launch_workspace_scan(interrupted)
+            return {"run_id": interrupted, "status": "queued", "execution_enabled": False}
 
     risk_mode, risk_equity = await _queue_risk_context(db)
     config_snapshot = {

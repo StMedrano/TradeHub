@@ -400,3 +400,89 @@ textarea {
     min-height: 118px;
   }
 }
+
+.auth-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  background: radial-gradient(ellipse at 45% 0, #17322a, transparent 58%), #090f16;
+}
+
+.auth-card {
+  width: min(100%, 430px);
+  padding: clamp(1.35rem, 5vw, 2.4rem);
+  border: 1px solid #324143;
+  background: #101920;
+  box-shadow: 0 24px 60px #0005;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: #9dedb6;
+  font-weight: 650;
+  margin-bottom: 1.65rem;
+}
+
+.auth-panel, .auth-form, .callback-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.auth-form label, .callback-form label {
+  display: grid;
+  gap: 0.45rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.auth-form input, .callback-form input, .callback-form select {
+  min-height: 42px;
+  min-width: 0;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid #415357;
+  border-radius: 0.55rem;
+  background: #0b1218;
+  color: #eaf2ef;
+  font: inherit;
+}
+
+.auth-form input:focus, .callback-form input:focus, .callback-form select:focus {
+  outline: 2px solid #93eaae;
+  outline-offset: 1px;
+}
+
+.broker-card {
+  margin-bottom: 1rem;
+}
+
+.callback-form {
+  max-width: 35rem;
+  margin-top: 1rem;
+}
+
+.simulation-entry {
+  border-top: 1px solid var(--gray-a5);
+  padding-top: 0.75rem;
+}
+
+.simulation-close {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.simulation-close label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.875rem;
+}
+
+.simulation-close input {
+  max-width: 10rem;
+  min-height: 34px;
+  font: inherit;
+}

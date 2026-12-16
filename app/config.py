@@ -14,8 +14,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_env: str = "production"
+    tradehub_origin: str = "http://localhost:8787"
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
+    allow_signup: bool = True
+    legacy_single_user: bool = False
+    broker_encryption_key: str = ""
+    robinhood_web_redirect_uri: str = ""
     app_name: str = "TradeHub"
     database_url: str = "sqlite:///./tradehub.db"
+    database_schema: str | None = Field(default=None, pattern=r"^[a-z_][a-z0-9_]{0,62}$")
+    database_auto_create: bool = True
 
     trading_mode: TradingMode = TradingMode.DRY_RUN
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.SIMULATION

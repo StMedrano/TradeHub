@@ -3,18 +3,9 @@ from typing import Any
 
 from app.config import settings
 from app.market_scanner.types import DiscoveredSymbol
-from app.robinhood.client import RobinhoodTradingMCP
+from app.robinhood.client import RobinhoodTradingMCP, SCANNER_TOOLS
 from app.robinhood.schema_args import build_arguments
 
-
-SCANNER_TOOLS = {
-    "get_scans",
-    "get_scanner_filter_specs",
-    "create_scan",
-    "run_scan",
-    "update_scan_filters",
-    "update_scan_config",
-}
 
 _PRICE_BANDS = (
     ("5-25", 5, 25),

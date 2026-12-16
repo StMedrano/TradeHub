@@ -10,12 +10,13 @@ from sqlalchemy.orm import Session
 from app.api.schemas import ApprovalAction, CandidatePromotionRequest, PauseAck, RiskCheckRequest, SimulationCloseRequest
 from app.config import RiskCapitalMode, settings
 from app.db import SessionLocal
+from app.identity import audit_actor
 from app.domain.models import AccountRiskSnapshot, RiskPolicy, StrategyType, TradeIntent
 from app.persistence.models import AuditEvent, MarketScanRun, SimulationPosition, TradeProposal, TradeProposalDetail, UnderlyingPause
 from app.risk.manager import RiskManager
 from app.risk.state import portfolio_risk_state_service, simulation_risk_state_service
 from app.robinhood.client import RobinhoodTradingMCP
-from app.robinhood.read_service import RobinhoodSnapshot, robinhood_read_service
+from app.robinhood.read_service import RobinhoodSnapshot, account_read_service
 from app.robinhood.market_data import robinhood_market_data
 from app.robinhood.normalize import payload_shape, redacted_text_fingerprint
 from app.robinhood.schema_args import build_arguments
@@ -72,7 +73,7 @@ def _effective_risk_state(db: Session):
         )
     return portfolio_risk_state_service.build(
         db,
-        robinhood_read_service.snapshot,
+        account_read_service().snapshot,
     )
 
 
@@ -80,7 +81,7 @@ def _strategy_account_snapshot(
     risk_snapshot: AccountRiskSnapshot | None,
 ) -> RobinhoodSnapshot:
     if not _using_simulation():
-        return robinhood_read_service.snapshot
+        return account_read_service().snapshot
 
     reserved = (
         risk_snapshot.open_position_max_loss
@@ -315,19 +316,19 @@ def risk_check(body: RiskCheckRequest, db: Session = Depends(db_session)):
 
 @router.post("/approvals/{proposal_id}/approve")
 def approve(proposal_id: str, action: ApprovalAction, db: Session = Depends(db_session)):
-    p = db.get(TradeProposal, proposal_id)
+    p = db.get(TradeProposal, proposal_id, with_for_update=True)
     if not p:
         raise HTTPException(404, "Proposal not found.")
     if p.status != "pending_approval":
         raise HTTPException(409, f"Proposal is already {p.status}.")
     p.status = "approved"
-    p.approved_by = action.actor
+    p.approved_by = audit_actor(action.actor)
     p.approval_note = action.note
     db.add(
         AuditEvent(
             event_type="manual_approval",
             underlying=p.underlying,
-            message=f"Proposal {p.id} approved by {action.actor}.",
+            message=f"Proposal {p.id} approved by {audit_actor(action.actor)}.",
             payload_json=json.dumps({"note": action.note}),
         )
     )
@@ -345,20 +346,20 @@ def approve(proposal_id: str, action: ApprovalAction, db: Session = Depends(db_s
 
 @router.post("/approvals/{proposal_id}/reject")
 def reject(proposal_id: str, action: ApprovalAction, db: Session = Depends(db_session)):
-    p = db.get(TradeProposal, proposal_id)
+    p = db.get(TradeProposal, proposal_id, with_for_update=True)
     if not p:
         raise HTTPException(404, "Proposal not found.")
     if p.status != "pending_approval":
         raise HTTPException(409, f"Proposal is already {p.status}.")
     p.status = "rejected"
-    p.approved_by = action.actor
+    p.approved_by = audit_actor(action.actor)
     p.approval_note = action.note
     db.add(
         AuditEvent(
             event_type="manual_rejection",
             severity="warning",
             underlying=p.underlying,
-            message=f"Proposal {p.id} rejected by {action.actor}.",
+            message=f"Proposal {p.id} rejected by {audit_actor(action.actor)}.",
             payload_json=json.dumps({"note": action.note}),
         )
     )
@@ -377,16 +378,16 @@ def pauses(db: Session = Depends(db_session)):
 
 @router.post("/pauses/{symbol}/acknowledge")
 def acknowledge_pause(symbol: str, body: PauseAck, db: Session = Depends(db_session)):
-    p = db.get(UnderlyingPause, symbol.upper())
+    p = db.scalar(select(UnderlyingPause).where(UnderlyingPause.symbol == symbol.upper()))
     if not p:
         raise HTTPException(404, "Pause not found.")
     p.acknowledged = True
-    p.acknowledged_by = body.actor
+    p.acknowledged_by = audit_actor(body.actor)
     db.add(
         AuditEvent(
             event_type="underlying_pause_acknowledged",
             underlying=symbol.upper(),
-            message=f"{symbol.upper()} pause acknowledged by {body.actor}.",
+            message=f"{symbol.upper()} pause acknowledged by {audit_actor(body.actor)}.",
         )
     )
     db.commit()
@@ -415,7 +416,7 @@ def dashboard_summary(db: Session = Depends(db_session)):
         select(MarketScanRun).order_by(MarketScanRun.created_at.desc())
     )
 
-    snapshot = robinhood_read_service.snapshot
+    snapshot = account_read_service().snapshot
     risk_state = _effective_risk_state(db)
     authoritative_open_risk = (
         float(risk_state.snapshot.open_position_max_loss)
@@ -514,7 +515,7 @@ def activity(db: Session = Depends(db_session)):
 
 @router.get("/robinhood/status")
 def robinhood_status():
-    snapshot = robinhood_read_service.snapshot
+    snapshot = account_read_service().snapshot
     return {
         "enabled": settings.robinhood_mcp_enabled,
         "auth_state_present": robinhood.auth_state_exists(),
@@ -540,7 +541,7 @@ async def robinhood_sync():
             409,
             "Robinhood MCP is disabled. Authenticate first and enable it in .env.",
         )
-    snapshot = await robinhood_read_service.sync_once()
+    snapshot = await account_read_service().sync_once()
     return {
         "connection_state": snapshot.connection_state,
         "last_sync": snapshot.last_sync,
@@ -552,7 +553,7 @@ async def robinhood_sync():
 
 @router.get("/positions")
 def robinhood_positions():
-    snapshot = robinhood_read_service.snapshot
+    snapshot = account_read_service().snapshot
 
     equities = [
         {
@@ -605,7 +606,7 @@ async def robinhood_tool_schemas():
 async def scan_option_opportunities(symbol: str):
     if not settings.robinhood_mcp_enabled:
         raise HTTPException(409, "Robinhood MCP is disabled.")
-    if robinhood_read_service.snapshot.connection_state not in {
+    if account_read_service().snapshot.connection_state not in {
         "connected",
         "degraded",
     }:
@@ -646,8 +647,8 @@ async def phase_one_candidates(symbol: str, db: Session = Depends(db_session)):
 
     # Risk decisions must use a fresh account/P&L snapshot, not merely the
     # background-sync cache.
-    await robinhood_read_service.sync_once()
-    if robinhood_read_service.snapshot.connection_state not in {
+    await account_read_service().sync_once()
+    if account_read_service().snapshot.connection_state not in {
         "connected",
         "degraded",
     }:
@@ -827,8 +828,8 @@ async def account_fit_opportunities(
 
     # One authoritative refresh for the complete watchlist pass. Scans remain
     # read-only and execution stays disabled.
-    await robinhood_read_service.sync_once()
-    if robinhood_read_service.snapshot.connection_state not in {
+    await account_read_service().sync_once()
+    if account_read_service().snapshot.connection_state not in {
         "connected",
         "degraded",
     }:
@@ -1053,7 +1054,7 @@ async def promote_phase_one_candidate(
 
     # Refresh authoritative account state immediately before any promotion
     # risk decision. This endpoint still never calls a Robinhood write tool.
-    await robinhood_read_service.sync_once()
+    await account_read_service().sync_once()
 
     symbol = body.symbol.strip().upper()
     risk_mode = _risk_mode_label()
@@ -1210,6 +1211,12 @@ def simulation_positions(db: Session = Depends(db_session)):
         select(SimulationPosition)
         .order_by(SimulationPosition.opened_at.desc())
     ).all()
+    fillable = db.scalars(
+        select(TradeProposal)
+        .join(TradeProposalDetail, TradeProposalDetail.proposal_id == TradeProposal.id)
+        .where(TradeProposal.status == "approved", TradeProposal.id.startswith("sim-"))
+        .order_by(TradeProposal.created_at.desc())
+    ).all()
     risk_state = simulation_risk_state_service.build(
         db,
         capital=Decimal(str(settings.simulation_capital)),
@@ -1231,6 +1238,11 @@ def simulation_positions(db: Session = Depends(db_session)):
             if risk_state.snapshot is not None
             else None
         ),
+        "fillable": [
+            {"id": row.id, "underlying": row.underlying,
+             "strategy": row.strategy, "contracts": row.contracts}
+            for row in fillable
+        ],
         "positions": [
             {
                 "id": row.id,
@@ -1268,7 +1280,7 @@ def simulate_fill(
 ):
     _require_simulation_mode()
 
-    proposal = db.get(TradeProposal, proposal_id)
+    proposal = db.get(TradeProposal, proposal_id, with_for_update=True)
     if proposal is None:
         raise HTTPException(404, "Proposal not found.")
     if not proposal.id.startswith("sim-"):
@@ -1380,7 +1392,7 @@ def simulate_fill(
                 {
                     "proposal_id": proposal.id,
                     "position_id": position.id,
-                    "actor": action.actor,
+                    "actor": audit_actor(action.actor),
                     "note": action.note,
                     "entry_credit": str(entry_credit),
                     "known_max_loss": str(reserved_loss),
@@ -1410,7 +1422,7 @@ def close_simulation_position(
 ):
     _require_simulation_mode()
 
-    position = db.get(SimulationPosition, position_id)
+    position = db.get(SimulationPosition, position_id, with_for_update=True)
     if position is None:
         raise HTTPException(404, "Simulation position not found.")
     if position.status != "open":
@@ -1441,7 +1453,7 @@ def close_simulation_position(
                 {
                     "proposal_id": position.proposal_id,
                     "position_id": position.id,
-                    "actor": body.actor,
+                    "actor": audit_actor(body.actor),
                     "note": body.note,
                     "entry_credit": str(position.entry_credit),
                     "exit_debit": str(exit_debit),
@@ -1475,18 +1487,18 @@ async def robinhood_pnl_diagnostics():
     if not settings.robinhood_mcp_enabled:
         raise HTTPException(409, "Robinhood MCP is disabled.")
 
-    account_number = robinhood_read_service.snapshot.agentic_account_number
+    account_number = account_read_service().snapshot.agentic_account_number
     if not account_number:
-        await robinhood_read_service.sync_once()
-        account_number = robinhood_read_service.snapshot.agentic_account_number
+        await account_read_service().sync_once()
+        account_number = account_read_service().snapshot.agentic_account_number
 
     today = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
     if not account_number:
         return {
             "market_date": today,
             "account_number_present": False,
-            "connection_state": robinhood_read_service.snapshot.connection_state,
-            "sync_errors": robinhood_read_service.snapshot.tool_errors,
+            "connection_state": account_read_service().snapshot.connection_state,
+            "sync_errors": account_read_service().snapshot.tool_errors,
             "detail": "Agentic account number could not be synchronized.",
             "tools": {},
         }

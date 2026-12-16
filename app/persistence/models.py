@@ -2,9 +2,10 @@ from decimal import Decimal
 from datetime import datetime, timezone
 from sqlalchemy import Boolean, DateTime, Float, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
-from app.db import Base
+from app.db import Base, Owned
+from app.identity import LEGACY_OWNER
 
-class TradeProposal(Base):
+class TradeProposal(Owned, Base):
     __tablename__ = "trade_proposals"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -20,7 +21,7 @@ class TradeProposal(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 
-class AuditEvent(Base):
+class AuditEvent(Owned, Base):
     __tablename__ = "audit_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -33,10 +34,11 @@ class AuditEvent(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
     )
 
-class UnderlyingPause(Base):
+class UnderlyingPause(Owned, Base):
     __tablename__ = "underlying_pauses"
 
     symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=LEGACY_OWNER)
     reason: Mapped[str] = mapped_column(Text)
     acknowledged: Mapped[bool] = mapped_column(Boolean, default=False)
     acknowledged_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -46,11 +48,12 @@ class UnderlyingPause(Base):
 
 
 
-class TradeProposalDetail(Base):
+class TradeProposalDetail(Owned, Base):
     __tablename__ = "trade_proposal_details"
+    __table_args__ = (UniqueConstraint("owner_id", "candidate_key", name="uq_owner_candidate"),)
 
     proposal_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    candidate_key: Mapped[str] = mapped_column(String(256), unique=True, index=True)
+    candidate_key: Mapped[str] = mapped_column(String(256), index=True)
     option_id: Mapped[str] = mapped_column(String(128), index=True)
     candidate_json: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
@@ -59,7 +62,7 @@ class TradeProposalDetail(Base):
 
 
 
-class SimulationPosition(Base):
+class SimulationPosition(Owned, Base):
     __tablename__ = "simulation_positions"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -82,7 +85,7 @@ class SimulationPosition(Base):
 
 
 
-class MarketScanRun(Base):
+class MarketScanRun(Owned, Base):
     __tablename__ = "market_scan_runs"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -103,7 +106,7 @@ class MarketScanRun(Base):
     )
 
 
-class MarketScanSymbol(Base):
+class MarketScanSymbol(Owned, Base):
     __tablename__ = "market_scan_symbols"
     __table_args__ = (
         UniqueConstraint("run_id", "symbol", name="uq_market_scan_run_symbol"),
@@ -129,7 +132,7 @@ class MarketScanSymbol(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class MarketOpportunitySnapshot(Base):
+class MarketOpportunitySnapshot(Owned, Base):
     __tablename__ = "market_opportunity_snapshots"
     __table_args__ = (
         UniqueConstraint("run_id", "option_id", name="uq_market_run_option"),
@@ -163,3 +166,30 @@ class MarketOpportunitySnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
+
+
+class BrowserSession(Base):
+    __tablename__ = "browser_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    email: Mapped[str] = mapped_column(String(320))
+    expires_at: Mapped[int] = mapped_column(Integer, index=True)
+
+
+class BrokerConnection(Owned, Base):
+    __tablename__ = "broker_connections"
+
+    owner_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    encrypted_credentials: Mapped[str] = mapped_column(Text)
+    connection_id: Mapped[str] = mapped_column(String(36))
+
+
+class BrokerAuthorization(Owned, Base):
+    __tablename__ = "broker_authorizations"
+
+    owner_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    session_hash: Mapped[str] = mapped_column(String(64))
+    state_hash: Mapped[str] = mapped_column(String(64))
+    encrypted_flow: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[int] = mapped_column(Integer)
