@@ -108,3 +108,59 @@ A release is healthy only after all applicable checks pass:
 - `RISK_CAPITAL_MODE=simulation` remains in effect.
 - Live execution remains disabled and manual approval/risk-manager controls remain intact.
 - A recent PostgreSQL backup and Robinhood-state backup exist, and the restore procedure has been exercised in a non-production environment.
+
+## Coolify and self-hosted Supabase
+
+Deploy this repository with Coolify's Dockerfile build pack, base directory
+`/`, exposed port `8787`, and HTTP health check `/api/health`. Check
+`/ready` separately for brokerage readiness. Keep a single replica and use the
+existing private or authenticated routing model. Use `/data` as a persistent
+volume owned by UID/GID 10001 when storing Robinhood OAuth/account state. A
+synthetic rehearsal can leave that volume empty and disable the Robinhood
+integration, spreads, scanner, and alerts.
+
+Use a private PostgreSQL schema named `tradehub` outside the Supabase Data
+API's exposed schemas. Provision the tables under a maintenance owner. Grant
+the runtime login only schema usage, table SELECT/INSERT/UPDATE/DELETE, and
+sequence USAGE. Keep its credentials in Coolify as runtime secrets. The app
+does not need a Supabase API key. Use verified TLS on the production connection
+and set these runtime variables:
+
+```dotenv
+DATABASE_URL=postgresql+psycopg://tradehub_runtime:ENCODED_PASSWORD@PRIVATE_DATABASE_HOST:5432/postgres?sslmode=verify-full
+DATABASE_SCHEMA=tradehub
+DATABASE_AUTO_CREATE=false
+TRADING_MODE=dry_run
+RISK_CAPITAL_MODE=simulation
+REQUIRE_APPROVAL=true
+ROBINHOOD_SPREADS_ENABLED=false
+```
+
+With auto-creation disabled, startup verifies that the runtime role can read
+every mapped table and fails before starting background services if the schema
+is missing or incompatible. Apply schema changes with the maintenance role
+before deploying new application code. On a fresh, empty rehearsal schema,
+the maintenance role can initialize the tables using the same image and
+`DATABASE_AUTO_CREATE=true python -c 'from app.db import init_db; init_db()'`.
+Supply the PostgreSQL URL and schema setting to that one-shot process.
+
+### Existing PostgreSQL data
+
+1. Reconcile the deployed app build with the proposed release. Restore a
+   protected backup into a separate temporary PostgreSQL database for the
+   rehearsal. Confirm the archive contains only TradeHub objects before
+   restoring. Use `pg_restore --exit-on-error --no-owner --no-privileges`.
+2. In the isolated restored database, rename `public` to `tradehub`.
+   Export that schema with `pg_dump -Fc --schema=tradehub`, then import it
+   into the target with `pg_restore --single-transaction --exit-on-error
+   --no-owner --no-privileges` using the maintenance role. Start with an
+   empty target namespace. Apply app grants after the import and verify
+   browser-facing Supabase roles have no schema or table access.
+3. Validate row counts and deterministic content checks for all tables.
+   Verify sequence state, constraints, dashboard reads, simulation,
+   audit/approval writes, and restart persistence on the isolated target.
+4. For the final migration, stop old writers before taking the final backup
+   and repeating the restore. Move the internal proxy only after target checks
+   pass. Preserve the old database and app state for rollback. If the target
+   has accepted writes, freeze it and reconcile those writes before routing
+   back to the source.

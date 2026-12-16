@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     app_env: str = "production"
     app_name: str = "TradeHub"
     database_url: str = "sqlite:///./tradehub.db"
+    database_schema: str | None = Field(default=None, pattern=r"^[a-z_][a-z0-9_]{0,62}$")
+    database_auto_create: bool = True
 
     trading_mode: TradingMode = TradingMode.DRY_RUN
     risk_capital_mode: RiskCapitalMode = RiskCapitalMode.SIMULATION
