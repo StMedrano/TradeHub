@@ -112,7 +112,8 @@ A release is healthy only after all applicable checks pass:
 ## Coolify and self-hosted Supabase
 
 Deploy this repository with Coolify's Dockerfile build pack, base directory
-`/`, exposed port `8787`, and HTTP health check `/api/health`. Check
+`/`, exposed port `8787`, and command health check
+`python -m app.healthcheck`. The command probes `/api/health`. Check
 `/ready` separately for brokerage readiness. Keep a single replica and use the
 existing private or authenticated routing model. Use `/data` as a persistent
 volume owned by UID/GID 10001 when storing Robinhood OAuth/account state. A
