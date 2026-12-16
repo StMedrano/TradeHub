@@ -147,10 +147,12 @@ Supply the PostgreSQL URL and schema setting to that one-shot process.
 
 ### Existing PostgreSQL data
 
-1. Reconcile the deployed app build with the proposed release. Restore a
-   protected backup into a separate temporary PostgreSQL database for the
-   rehearsal. Confirm the archive contains only TradeHub objects before
-   restoring. Use `pg_restore --exit-on-error --no-owner --no-privileges`.
+1. Reconcile the deployed app build with the proposed release. Export the
+   source TradeHub objects with `pg_dump -Fc --schema=public` and confirm the
+   archive contains only TradeHub objects. Create a separate, empty temporary
+   database and rename its initial `public` schema to `initial_public` so the
+   archive can recreate `public`. Restore with `pg_restore --single-transaction
+   --exit-on-error --no-owner --no-privileges`.
 2. In the isolated restored database, rename `public` to `tradehub`.
    Export that schema with `pg_dump -Fc --schema=tradehub`, then import it
    into the target with `pg_restore --single-transaction --exit-on-error
